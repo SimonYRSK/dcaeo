@@ -1,0 +1,45 @@
+# FSDP (Fully Sharded Data Parallel) 策略配置
+# 适用于大模型训练，提供更好的显存效率
+
+strategy:
+  target: pytorch_lightning.strategies.FSDPStrategy
+  params:
+    # Sharding 策略
+    # - FULL_SHARD: 完全分片（推荐，最节省显存）
+    # - SHARD_GRAD_OP: 仅分片梯度和优化器
+    # - NO_SHARD: 等同于 DDP
+    # - HYBRID_SHARD: 混合分片（跨节点 FULL_SHARD + 节点内 NO_SHARD）
+    sharding_strategy: "FULL_SHARD"
+    
+    # CPU offload 配置（可选，进一步节省显存但会降低速度）
+    # cpu_offload: null  # 不使用 CPU offload
+    
+    # 自动 wrapping 策略（自动决定哪些层被 FSDP wrap）
+    # 使用 transformer 层的自动检测
+    auto_wrap_policy: null  # Lightning 会自动处理
+    
+    # 激活检查点（Activation Checkpointing）
+    # activation_checkpointing: null
+    
+    # 混合精度配置（与 trainer.precision 配合使用）
+    # mixed_precision: null  # 由 trainer.precision 控制
+    
+    # 状态字典类型
+    # - FULL_STATE_DICT: 在 rank 0 收集完整模型（用于保存 checkpoint）
+    # - LOCAL_STATE_DICT: 每个 rank 保存自己的分片（更快但需要所有 rank）
+    # - SHARDED_STATE_DICT: 保存分片状态（最节省空间）
+    state_dict_type: "FULL_STATE_DICT"  # 推荐，方便 checkpoint 加载
+    
+    # Backward prefetch 策略（提升训练速度）
+    # - BACKWARD_PRE: 在当前层反向传播前预取下一层参数
+    # - BACKWARD_POST: 在当前层反向传播后预取下一层参数
+    backward_prefetch: "BACKWARD_PRE"
+    
+    # Forward prefetch（实验性功能）
+    # forward_prefetch: False
+    
+    # 限制全收集（allgather）的次数（节省通信）
+    limit_all_gathers: True
+    
+    # 同步模块状态
+    # sync_module_states: True

@@ -1,0 +1,17 @@
+# DDP (Distributed Data Parallel) 策略配置
+# 适用于中小型模型，每个 GPU 复制完整模型
+
+strategy:
+  target: pytorch_lightning.strategies.DDPStrategy
+  params:
+    # 查找未使用的参数（用于调试）
+    find_unused_parameters: True
+    
+    # 使用静态图优化（PyTorch 1.11+）
+    static_graph: True
+    
+    # 梯度压缩（可选，降低通信开销）
+    # ddp_comm_hook: null  # 可设置为 default.fp16_compress_hook
+    
+    # 梯度 as bucket view（节省显存）
+    # gradient_as_bucket_view: True

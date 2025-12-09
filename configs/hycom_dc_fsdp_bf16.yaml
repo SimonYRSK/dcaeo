@@ -1,0 +1,111 @@
+# FSDP + BF16 混合精度配置示例
+# 此配置需要在 Python 代码中手动设置 MixedPrecision policy，YAML 无法直接配置
+
+model:
+  base_learning_rate: 2.5e-4
+  target: sgm.autoencoder.AutoencoderKL_DCAE
+  params:
+    input_key: image
+    monitor: "val/loss/rec"
+    disc_start_iter: 50001
+    embed_dim: 4
+    use_bf16: false  # 禁用手动 BF16 转换，由 FSDP mixed_precision 处理
+
+    ddconfig:
+      double_z: true
+      z_channels: 4
+    
+    encoder_config:
+      target: sgm.modules.model_dc.Encoder
+      params:
+        in_channels: 1
+        z_channels: 4
+        double_z: true
+        downsample_factors: [3, 2, 2, 2]
+    
+    decoder_config:
+      target: sgm.modules.model_dc.Decoder
+      params:
+        out_ch: 1
+        z_channels: 4
+        upsample_factors: [3, 2, 2, 2]
+
+    lossconfig:
+      target: sgm.modules.losses.GeneralLPIPSWithDiscriminator
+      params:
+        disc_start: 50001
+        disc_in_channels: 1
+        perceptual_weight: 0
+        disc_weight: 0.5
+        learn_logvar: false
+        regularization_weights:
+          kl_loss: 1.0e-6
+
+data:
+  target: sgm.data.ocean.OceanLoader
+  params:
+    train_batch_size: 1
+    val_batch_size: 2
+    num_workers: 1
+    shuffle: true
+
+    train:
+      data_path: /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.2160_4320.c105/
+      start_time: "20060101"
+      end_time: "20141231"
+      normalize: true
+      enable_crop: false
+      crop_size: [720, 1440]
+      crop_mode: "random"
+      
+    validation:
+      data_path: /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.2160_4320.c105/
+      start_time: "20150101"
+      end_time: "20151231"
+      normalize: true
+      enable_crop: false
+
+lightning:
+  # FSDP + BF16 混合精度需要自定义 strategy 实例化
+  # 这个配置文件仅供参考，实际使用需要修改 main.py
+  
+  strategy:
+    target: pytorch_lightning.strategies.FSDPStrategy
+    params:
+      sharding_strategy: "FULL_SHARD"
+      backward_prefetch: "BACKWARD_PRE"
+      limit_all_gathers: True
+      # mixed_precision 参数需要 MixedPrecision 对象，无法通过 YAML 配置
+      # 需要在 main.py 中手动设置：
+      # from torch.distributed.fsdp import MixedPrecision
+      # mixed_precision = MixedPrecision(
+      #     param_dtype=torch.bfloat16,
+      #     reduce_dtype=torch.bfloat16,
+      #     buffer_dtype=torch.float32,  # BatchNorm buffers 保持 FP32
+      # )
+
+  modelcheckpoint:
+    params:
+      every_n_epochs: 1
+
+  callbacks:
+    metrics_over_trainsteps_checkpoint:
+      params:
+        every_n_train_steps: 50000
+
+    image_logger:
+      target: main.ImageLogger
+      params:
+        enable_autocast: False
+        batch_frequency: 1000
+        max_images: 2
+        increase_log_steps: True
+
+  trainer:
+    precision: 32                      # 使用 FP32，mixed_precision 由 FSDP 处理
+    devices: 0, 1, 2, 3, 4, 5, 6, 7
+    limit_val_batches: 2
+    benchmark: True
+    accumulate_grad_batches: 1
+    check_val_every_n_epoch: 1
+    max_epochs: 100

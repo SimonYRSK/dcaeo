@@ -1,0 +1,134 @@
+model:
+  base_learning_rate: 2.5e-4
+  target: sgm.autoencoder.AutoencoderKL_DCAE
+  params:
+    input_key: image
+    monitor: "val/loss/rec"
+    disc_start_iter: 50001  # 判别器开始训练的迭代次数
+    embed_dim: 4
+    use_bf16: true  # 启用 BF16 混合精度
+
+    # 量化层配置（用于KL正则化）
+    ddconfig:
+      double_z: true  # 输出mean和logvar两部分
+      z_channels: 4   # 潜在空间通道数
+    
+    # 正则化配置
+    regularizer_config:
+      target: sgm.modules.regularizers.DiagonalGaussianRegularizer
+      params:
+        sample: true
+        kl_weight: 1.0e-6  # KL散度权重（在计算时应用，而非记录后）
+    
+    # DC-AE编码器配置
+    encoder_config:
+      target: sgm.modules.model_dc.Encoder
+      params:
+        in_channels: 1
+        z_channels: 4
+        double_z: true
+        downsample_factors: [3, 2, 2, 2]  # 24x空间压缩 (3×2×2×2=24)
+    
+    # DC-AE解码器配置
+    decoder_config:
+      target: sgm.modules.model_dc.Decoder
+      params:
+        out_ch: 1
+        z_channels: 4
+        upsample_factors: [3, 2, 2, 2]  # 24x空间上采样
+
+    # 损失函数配置
+    lossconfig:
+      target: sgm.modules.losses.GeneralLPIPSWithDiscriminator
+      params:
+        use_discriminator: true  # 是否使用 GAN/Discriminator（设为 false 则仅训练 VAE）
+        disc_start: 50001        # 判别器开始训练的步数（仅在 use_discriminator=true 时有效）
+        disc_in_channels: 1
+        perceptual_weight: 0     # 不使用感知损失
+        disc_weight: 0.5         # 判别器损失权重
+        use_nll: false           # 不使用 NLL loss（默认使用简单的 rec_loss）
+        learn_logvar: false      # 只在 use_nll=true 时有效
+        latitude_weight_path: /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.2160_4320.c105/weight.nc  # 纬度加权权重文件（可选）
+        regularization_weights:
+          kl_loss: 1.0  # KL loss已在regularization中加权，这里设为1.0不再重复加权
+
+scheduler:
+  type: cosine  # cosine or constant
+  warmup_steps: 2000  # warmup 2000 steps
+  warmup_lr: 1.0e-6   # warmup 起始学习率
+  max_steps: 500000   # cosine decay 的最大步数
+
+data:
+  target: sgm.data.ocean.OceanLoader
+  params:
+    train_batch_size: 1  # 训练batch size (每GPU)
+    val_batch_size: 1   # 验证batch size (每GPU) - 可以用更大的batch
+    num_workers: 8       # 数据加载线程数
+    shuffle: true        # 训练时打乱数据
+    
+    # 归一化参数和 mask（用于反归一化计算 RMSE 和 loss 加权）
+    mean_path: /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.2160_4320.c105/mean.nc
+    std_path: /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.2160_4320.c105/std.nc
+    mask_path: /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.2160_4320.c105/land_mask.nc
+
+    train:
+      data_path: /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.2160_4320.c105/
+      start_time: "20060101"
+      end_time: "20141231"  # 2006-2014共9年数据
+      normalize: true
+      enable_crop: false    # 是否启用随机裁剪增强
+      crop_size: [720, 1440]
+      crop_mode: "random"
+      
+    validation:
+      data_path: /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.2160_4320.c105/
+      start_time: "20150101"
+      end_time: "20151231"  # 2015年全年作为验证集
+      normalize: true
+      enable_crop: false
+      val_channels: [0, 1, 2, 3, 4]  # 验证通道索引列表 [SSH, SST, SSS, U, V]，如不指定则随机选择
+
+lightning:
+  # 分布式训练策略配置 - 使用 DDP + BF16
+  
+  strategy:
+    target: pytorch_lightning.strategies.DDPStrategy
+    params:
+      find_unused_parameters: True
+      static_graph: True
+  
+  # FSDP 策略（与 DC-AE 不兼容）
+  # FSDP 要求所有参数类型统一，但 DC-AE 内部有混合精度逻辑
+  # strategy:
+  #   target: pytorch_lightning.strategies.FSDPStrategy
+  #   params:
+  #     sharding_strategy: "FULL_SHARD"
+  #     backward_prefetch: "BACKWARD_PRE"
+  #     limit_all_gathers: True
+
+  modelcheckpoint:
+    params:
+      every_n_epochs: 1
+
+  callbacks:
+    metrics_over_trainsteps_checkpoint:
+      params:
+        every_n_train_steps: 10000  # 每10000步保存一次checkpoint
+
+    image_logger:
+      target: main.ImageLogger
+      params:
+        enable_autocast: False
+        batch_frequency: 1000  # 每1000步记录一次图像
+        max_images: 2
+        increase_log_steps: True
+
+  trainer:
+    precision: bf16                    # BF16 混合精度训练
+    devices: 0, 1, 2, 3, 4, 5, 6, 7    # 使用8个GPU
+    max_steps: 500000                  # 最大训练步数
+    val_every_n_steps: 5            # 每5000步验证一次
+    limit_val_batches: 10              # 验证时使用10个batch
+    benchmark: True                    # 启用cudnn benchmark加速
+    accumulate_grad_batches: 1         # 梯度累积步数
+    log_every_n_steps: 10              # 每10步记录一次loss和lr到tensorboard

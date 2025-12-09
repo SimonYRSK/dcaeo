@@ -1,0 +1,108 @@
+model:
+  base_learning_rate: 4.5e-6
+  target: sgm.autoencoder.AutoencoderKL
+  params:
+    input_key: image  # OceanDataset returns 'image' key
+    monitor: "val/loss/rec"
+    disc_start_iter: 50001
+    embed_dim: 4
+    use_bf16: true  # 启用 BF16 混合精度
+
+    ddconfig:
+      attn_type: vanilla-xformers
+      double_z: true
+      z_channels: 4
+      resolution: 180
+      in_channels: 1
+      out_ch: 1
+      ch: 128
+      ch_mult: [1, 2, 4, 4]
+      num_res_blocks: 2
+      attn_resolutions: []
+      dropout: 0.0
+
+    lossconfig:
+      target: sgm.modules.losses.GeneralLPIPSWithDiscriminator
+      params:
+        disc_in_channels: 1
+        perceptual_weight: 0
+        disc_start: 50001
+        disc_weight: 0.5
+        learn_logvar: false
+
+        regularization_weights:
+          kl_loss: 1.0e-6
+
+data:
+  target: sgm.data.ocean.OceanLoader
+  params:
+    train_batch_size: 2
+    val_batch_size: 4
+    num_workers: 2
+    prefetch_factor: 2
+    shuffle: true
+
+    train:
+      data_path: /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.180_360.c105/ # /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.2160_4320.c105
+      start_time: "20060101"
+      end_time: "20141231"
+      # image_size: [270, 540]  # 1/8 resolution for faster training
+      normalize: true
+      # Crop configuration (optional)
+      enable_crop: false        # Enable random crop for data augmentation
+      crop_size: [360, 720]     # Crop size [H, W], default: [360, 720]
+      crop_mode: "random"       # "random" or "sequential"
+    validation:
+      data_path: /inspire/hdd/project/earthsimulation/public/huangqiusheng/datasets/hycom/hycom.6h.2006_2015.180_360.c105/
+      start_time: "20150101"
+      end_time: "20151231"
+      # image_size: [270, 540]
+      normalize: true
+      # Crop configuration (optional) - typically disabled for validation
+      enable_crop: false
+      # crop_size: [360, 720]
+      # crop_mode: "sequential" 
+
+lightning:
+  # 分布式训练策略配置 - 使用 DDP + BF16
+  
+  strategy:
+    target: pytorch_lightning.strategies.DDPStrategy
+    params:
+      find_unused_parameters: True
+      static_graph: True
+  
+  # FSDP 策略（与 PyTorch Lightning 兼容性问题）
+  # strategy:
+  #   target: pytorch_lightning.strategies.FSDPStrategy
+  #   params:
+  #     sharding_strategy: "FULL_SHARD"
+  #     backward_prefetch: "BACKWARD_PRE"
+  #     limit_all_gathers: True
+
+  modelcheckpoint:
+    params:
+      every_n_epochs: 1
+
+  callbacks:
+    metrics_over_trainsteps_checkpoint:
+      params:
+        every_n_train_steps: 50000
+
+    image_logger:
+      target: main.ImageLogger
+      params:
+        enable_autocast: False
+        batch_frequency: 1000
+        max_images: 8
+        increase_log_steps: True
+
+  trainer:
+    precision: bf16
+    devices: 0, 1, 2, 3, 4, 5, 6, 7
+    limit_val_batches: 2
+    benchmark: True
+    accumulate_grad_batches: 1
+    check_val_every_n_epoch: 1
+    max_epochs: 100
+    log_every_n_steps: 10
